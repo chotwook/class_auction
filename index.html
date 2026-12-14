@@ -963,86 +963,102 @@
         // 🖼️ 좌석 배치도를 이미지(PNG)로 저장
         function exportSeatLayoutImage() {
             playClickSound();
-            const target = document.getElementById('seat-layout-capture');
-            if (!target) {
-                alert("좌석 배치도를 찾을 수 없습니다.");
-                return;
-            }
-            
-            // Canvas 생성
-            const canvas = document.createElement('canvas');
-            const rect = target.getBoundingClientRect();
-            canvas.width = rect.width * 2;
-            canvas.height = rect.height * 2;
-            const ctx = canvas.getContext('2d');
-            
-            // 배경
-            ctx.fillStyle = '#f9fafb';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            
-            // 좌석 데이터를 텍스트로 표시
-            ctx.fillStyle = '#1f2937';
-            ctx.font = 'bold 24px Arial';
-            ctx.textAlign = 'center';
-            
-            let y = 50;
-            ctx.fillText('🪑 교실 좌석 배치도', canvas.width / 2, y);
-            y += 60;
-            ctx.font = '18px Arial';
-            ctx.fillText(`방 번호: ${CLASSROOM_ID}`, canvas.width / 2, y);
-            y += 50;
-            ctx.font = '16px Arial';
-            
-            // 좌석 정보 표시
             const cols = window.configData.cols || 6;
             const rows = window.configData.rows || 4;
-            const totalSeats = cols * rows;
-            
-            let soldCount = 0;
-            let emptyCount = 0;
-            
-            for (let i = 1; i <= totalSeats; i++) {
-                const seatName = `${i}번 좌석`;
-                const seatInfo = window.seatsData[seatName] || { status: 'empty' };
-                
-                if (seatInfo.status === 'sold') {
-                    soldCount++;
-                }
-                if (seatInfo.status === 'empty') {
-                    emptyCount++;
-                }
+
+            // 실제 좌석 화면과 같은 배치(칸 수, 순서, 색)를 캔버스에 직접 그립니다.
+            // html2canvas는 oklch 색상 때문에 실패하므로 사용하지 않습니다.
+            const S = 2;                 // 고해상도 배율
+            const cellW = 200, cellH = 110, gap = 16, pad = 40;
+            const headerH = 130, boardH = 60;
+            const gridW = cols * cellW + (cols - 1) * gap;
+            const gridH = rows * cellH + (rows - 1) * gap;
+            const W = gridW + pad * 2;
+            const H = headerH + boardH + 40 + gridH + pad;
+
+            const canvas = document.createElement('canvas');
+            canvas.width = W * S;
+            canvas.height = H * S;
+            const ctx = canvas.getContext('2d');
+            ctx.scale(S, S);
+
+            const fontFamily = "'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif";
+
+            function roundRect(x, y, w, h, r) {
+                ctx.beginPath();
+                ctx.moveTo(x + r, y);
+                ctx.arcTo(x + w, y, x + w, y + h, r);
+                ctx.arcTo(x + w, y + h, x, y + h, r);
+                ctx.arcTo(x, y + h, x, y, r);
+                ctx.arcTo(x, y, x + w, y, r);
+                ctx.closePath();
             }
-            
-            ctx.fillText(`낙찰: ${soldCount}개 | 대기: ${emptyCount}개`, canvas.width / 2, y);
-            y += 50;
-            
-            ctx.font = '14px monospace';
-            ctx.textAlign = 'left';
-            let lineY = y;
-            let col = 0;
-            
-            for (let i = 1; i <= totalSeats; i++) {
+
+            // 배경
+            ctx.fillStyle = '#f9fafb';
+            ctx.fillRect(0, 0, W, H);
+
+            // 제목
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#1e293b';
+            ctx.font = `bold 34px ${fontFamily}`;
+            ctx.fillText('🪑 교실 좌석 배치도', W / 2, 46);
+            ctx.font = `20px ${fontFamily}`;
+            ctx.fillStyle = '#64748b';
+            ctx.fillText(`방 번호: ${CLASSROOM_ID}  ·  ${cols} × ${rows}`, W / 2, 90);
+
+            // 칠판
+            const boardY = headerH;
+            roundRect(pad, boardY, gridW, boardH, 10);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fill();
+            ctx.fillStyle = '#334155';
+            ctx.font = `bold 22px ${fontFamily}`;
+            ctx.fillText('🖥️ 칠 판 (FRONT)', W / 2, boardY + boardH / 2);
+
+            // 좌석 그리드 (화면과 같은 순서: 왼쪽 위부터 가로 방향)
+            const gridTop = boardY + boardH + 40;
+            for (let i = 1; i <= cols * rows; i++) {
                 const seatName = `${i}번 좌석`;
-                const seatInfo = window.seatsData[seatName] || { status: 'empty' };
-                
-                let seatText = '';
-                if (seatInfo.status === 'sold') {
-                    seatText = `✓ ${seatName}: ${seatInfo.winner} (${seatInfo.finalPrice}${window.configData.currency})`;
-                    ctx.fillStyle = '#059669';
+                const info = window.seatsData[seatName] || { status: 'empty' };
+                const idx = i - 1;
+                const x = pad + (idx % cols) * (cellW + gap);
+                const y = gridTop + Math.floor(idx / cols) * (cellH + gap);
+
+                let fill, stroke, textColor;
+                if (window.currentItemName === seatName) {
+                    fill = '#fbbf24'; stroke = '#f59e0b'; textColor = '#451a03';
+                } else if (info.status === 'sold') {
+                    fill = '#22c55e'; stroke = '#16a34a'; textColor = '#ffffff';
                 } else {
-                    seatText = `○ ${seatName}: 대기중`;
-                    ctx.fillStyle = '#6b7280';
+                    fill = '#ffffff'; stroke = '#d1d5db'; textColor = '#4b5563';
                 }
-                
-                ctx.fillText(seatText, 50 + (col * 400), lineY);
-                
-                col++;
-                if (col >= 2) {
-                    col = 0;
-                    lineY += 30;
+
+                roundRect(x, y, cellW, cellH, 12);
+                ctx.fillStyle = fill;
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = stroke;
+                ctx.stroke();
+
+                const cx = x + cellW / 2;
+                ctx.fillStyle = textColor;
+                ctx.font = `bold 24px ${fontFamily}`;
+                ctx.fillText(seatName, cx, y + 30);
+
+                ctx.font = `18px ${fontFamily}`;
+                if (window.currentItemName === seatName) {
+                    ctx.fillText('🔥 경매중', cx, y + 68);
+                } else if (info.status === 'sold') {
+                    ctx.fillText(String(info.winner), cx, y + 62);
+                    ctx.fillText(`${parseInt(info.finalPrice).toLocaleString()} ${window.configData.currency}`, cx, y + 86);
+                } else {
+                    ctx.fillStyle = '#9ca3af';
+                    ctx.fillText('대기', cx, y + 68);
                 }
             }
-            
+
             // 다운로드
             canvas.toBlob(blob => {
                 const link = document.createElement('a');
@@ -1052,9 +1068,8 @@
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
-                URL.revokeObjectURL(link.href);
-                alert('✅ 이미지 저장 완료!');
-            });
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            }, 'image/png');
         }
 
         function importBulkStudents() {
