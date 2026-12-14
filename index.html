@@ -288,6 +288,12 @@
                                         🪑 한 학생당 자리 1개만 낙찰 가능 (해제 시 여러 자리 낙찰 가능)
                                     </label>
                                 </div>
+                                <div class="flex items-center gap-2">
+                                    <input type="checkbox" id="setting-hide-item-name" onchange="toggleHideItemName(this.checked)" class="w-4 h-4 text-amber-600 border-gray-300 rounded focus:ring-amber-500">
+                                    <label for="setting-hide-item-name" class="font-bold text-slate-800 text-xs cursor-pointer select-none">
+                                        🙈 경매 중 물건 이름 숨기기 (교사·학생 모두, 낙찰/유찰 후 공개)
+                                    </label>
+                                </div>
                             </div>
 
                             <!-- 가로 열 / 세로 행 조절 -->
@@ -553,8 +559,9 @@
             const revealPrice = document.getElementById('setting-reveal-price').checked;
             const revealBidder = document.getElementById('setting-reveal-bidder').checked;
             const limitOneSeat = document.getElementById('setting-limit-one-seat').checked;
+            const hideItemName = document.getElementById('setting-hide-item-name').checked;
 
-            baseRef.child('config').set({ currency, minBid, minIncrement, timerSeconds, cols, rows, revealPrice, revealBidder, limitOneSeat }).then(() => {
+            baseRef.child('config').set({ currency, minBid, minIncrement, timerSeconds, cols, rows, revealPrice, revealBidder, limitOneSeat, hideItemName }).then(() => {
                 alert("💾 설정이 실시간 반영되었습니다!");
             });
         }
@@ -572,6 +579,8 @@
                 document.getElementById('setting-reveal-price').checked = data.revealPrice ?? true;
                 document.getElementById('setting-reveal-bidder').checked = data.revealBidder ?? false;
                 document.getElementById('setting-limit-one-seat').checked = data.limitOneSeat ?? true;
+                document.getElementById('setting-hide-item-name').checked = data.hideItemName ?? false;
+                refreshItemNameDisplay();
                 document.getElementById('setting-timer-seconds').value = data.timerSeconds ?? 60;
                 document.getElementById('grid-info-display').innerText = `${data.cols} × ${data.rows}`;
                 
@@ -611,11 +620,25 @@
             if (currentLoggedIn) updateMyBudgetUI(currentLoggedIn);
         });
 
+        // 🙈 물건 이름 숨김 표시 (경매 진행 중일 때만 가림)
+        function refreshItemNameDisplay() {
+            const el = document.getElementById('item-name');
+            if (!el) return;
+            const hasAuction = window.currentItemName && window.currentItemName !== "진행 중인 경매 없음";
+            el.innerText = (window.configData.hideItemName && hasAuction) ? "🙈 경매 중 (비공개)" : (window.currentItemName || "진행 중인 경매 없음");
+        }
+
+        // 🙈 실시간 토글 (설정 저장 버튼 없이 바로 반영)
+        function toggleHideItemName(checked) {
+            playClickSound();
+            baseRef.child('config/hideItemName').set(checked);
+        }
+
         baseRef.child('current').on('value', (snapshot) => {
             const data = snapshot.val();
             if (data) {
                 window.currentItemName = data.itemName || "진행 중인 경매 없음";
-                document.getElementById('item-name').innerText = window.currentItemName;
+                refreshItemNameDisplay();
                 
                 const rawBidder = data.bidder || "없음";
                 window.internalCurrentBidder = rawBidder;
@@ -1140,7 +1163,16 @@
                 alert(`보유 총액을 초과할 수 없습니다.`); return;
             }
 
-            baseRef.child('current').update({ bidder: name, price: customBidPrice }).then(() => {
+            // 마감 5초 전 입찰이면 마감 시각을 '지금부터 5초'로 다시 설정 (연장)
+            baseRef.child('current').transaction(cur => {
+                if (!cur) return cur;
+                cur.bidder = name;
+                cur.price = customBidPrice;
+                if (cur.endTime && cur.endTime - Date.now() < 5000) {
+                    cur.endTime = Date.now() + 5000;
+                }
+                return cur;
+            }).then(() => {
                 document.getElementById('student-bid-input').value = "";
             });
         }
