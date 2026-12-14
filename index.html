@@ -282,6 +282,12 @@
                                         👤 학생들에게 최고 입찰자 이름을 실시간으로 공개합니다.
                                     </label>
                                 </div>
+                                <div class="flex items-center gap-2">
+                                    <input type="checkbox" id="setting-limit-one-seat" checked class="w-4 h-4 text-amber-600 border-gray-300 rounded focus:ring-amber-500">
+                                    <label for="setting-limit-one-seat" class="font-bold text-slate-800 text-xs cursor-pointer select-none">
+                                        🪑 한 학생당 자리 1개만 낙찰 가능 (해제 시 여러 자리 낙찰 가능)
+                                    </label>
+                                </div>
                             </div>
 
                             <!-- 가로 열 / 세로 행 조절 -->
@@ -385,7 +391,7 @@
         window.currentItemName = "";
         window.seatsData = {}; 
         window.studentsData = {}; 
-        window.configData = { currency: "카비", minBid: 10, minIncrement: 0, cols: 6, rows: 4, revealPrice: true, revealBidder: false, timerSeconds: 60 };
+        window.configData = { currency: "카비", minBid: 10, minIncrement: 0, cols: 6, rows: 4, revealPrice: true, revealBidder: false, limitOneSeat: true, timerSeconds: 60 };
         window.timerInterval = null; 
         window.isAuctionExpired = false; 
         window.internalCurrentBidder = "없음";
@@ -546,8 +552,9 @@
             const rows = parseInt(document.getElementById('txt-rows').innerText);
             const revealPrice = document.getElementById('setting-reveal-price').checked;
             const revealBidder = document.getElementById('setting-reveal-bidder').checked;
+            const limitOneSeat = document.getElementById('setting-limit-one-seat').checked;
 
-            baseRef.child('config').set({ currency, minBid, minIncrement, timerSeconds, cols, rows, revealPrice, revealBidder }).then(() => {
+            baseRef.child('config').set({ currency, minBid, minIncrement, timerSeconds, cols, rows, revealPrice, revealBidder, limitOneSeat }).then(() => {
                 alert("💾 설정이 실시간 반영되었습니다!");
             });
         }
@@ -564,6 +571,7 @@
                 document.getElementById('txt-rows').innerText = data.rows;
                 document.getElementById('setting-reveal-price').checked = data.revealPrice ?? true;
                 document.getElementById('setting-reveal-bidder').checked = data.revealBidder ?? false;
+                document.getElementById('setting-limit-one-seat').checked = data.limitOneSeat ?? true;
                 document.getElementById('setting-timer-seconds').value = data.timerSeconds ?? 60;
                 document.getElementById('grid-info-display').innerText = `${data.cols} × ${data.rows}`;
                 
@@ -679,7 +687,6 @@
 
         // 🔒 최고 입찰자 이름 공개 여부에 따른 실시간 텍스트 변환기 (입찰액과 별도 설정)
         function refreshBidderDisplay() {
-            const isTeacher = (USER_ROLE === 'teacher');
             const isRevealed = (window.configData.revealBidder ?? false);
             const rawBidder = window.internalCurrentBidder;
             const bidderElem = document.getElementById('current-bidder');
@@ -687,11 +694,11 @@
 
             if (!rawBidder || rawBidder === "없음" || rawBidder === "-") {
                 bidderElem.innerText = "없음";
-            } else if (isTeacher || isRevealed) {
-                // 교사이거나 설정이 '공개'일 때 실제 이름 노출
+            } else if (isRevealed) {
+                // 설정이 '공개'일 때만 실제 이름 노출 (교사 화면도 동일하게 적용)
                 bidderElem.innerText = rawBidder;
             } else {
-                // 학생이고 설정이 '비공개'일 때 마스킹 처리
+                // 설정이 '비공개'일 때 마스킹 처리 (교사 화면 포함)
                 bidderElem.innerText = "비공개 🔒";
             }
         }
@@ -716,8 +723,11 @@
                 alert(`❌ 등록되지 않은 이름입니다.`); return;
             }
             localStorage.setItem(`student_name_${CLASSROOM_ID}`, nameInput);
-          // [기능 추가] 로그인 성공 시 온라인 상태로 변경
+            
+            // 온라인 상태 설정 + 연결 끊기면 자동 오프라인
             baseRef.child('online_students').child(nameInput).set(true);
+            baseRef.child('online_students').child(nameInput).onDisconnect().set(false);
+            
             applyStudentSession(nameInput);
         }
 
@@ -839,6 +849,8 @@
                         baseRef.child(`students/${seatInfo.winner}`).set(newBalance);
                     }
                     baseRef.child(`seats/${seatName}`).update({ status: 'empty', winner: '', finalPrice: 0 });
+                    // 📝 초기화 로그 기록
+                    baseRef.child('logs').push({ type: 'reset', seat: seatName, previousWinner: seatInfo.winner, refundAmount: seatInfo.finalPrice, timestamp: Date.now() });
                 }
             };
         } else {
@@ -952,73 +964,96 @@
         function exportSeatLayoutImage() {
             playClickSound();
             const target = document.getElementById('seat-layout-capture');
-            if (!target || typeof html2canvas === 'undefined') {
-                alert("이미지 생성 기능을 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.");
+            if (!target) {
+                alert("좌석 배치도를 찾을 수 없습니다.");
                 return;
             }
             
-            // 캡처용 클론 생성
-            const clonedTarget = target.cloneNode(true);
-            clonedTarget.style.display = 'block';
-            clonedTarget.style.position = 'absolute';
-            clonedTarget.style.left = '-9999px';
-            clonedTarget.style.top = '-9999px';
-            clonedTarget.style.visibility = 'visible';
+            // Canvas 생성
+            const canvas = document.createElement('canvas');
+            const rect = target.getBoundingClientRect();
+            canvas.width = rect.width * 2;
+            canvas.height = rect.height * 2;
+            const ctx = canvas.getContext('2d');
             
-            // 1단계: DOM에 먼저 추가 (클래스는 유지한 상태)
-            document.body.appendChild(clonedTarget);
+            // 배경
+            ctx.fillStyle = '#f9fafb';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
             
-            // 2단계: Computed 스타일을 inline으로 변환 (Tailwind 스타일이 적용된 상태에서 읽음)
-            const allElements = clonedTarget.querySelectorAll('*');
-            allElements.forEach(el => {
-                try {
-                    const computed = window.getComputedStyle(el);
-                    el.style.backgroundColor = computed.backgroundColor;
-                    el.style.color = computed.color;
-                    el.style.borderColor = computed.borderColor;
-                    el.style.borderTopColor = computed.borderTopColor;
-                    el.style.borderRightColor = computed.borderRightColor;
-                    el.style.borderBottomColor = computed.borderBottomColor;
-                    el.style.borderLeftColor = computed.borderLeftColor;
-                } catch(e) {
-                    // 오류 무시
+            // 좌석 데이터를 텍스트로 표시
+            ctx.fillStyle = '#1f2937';
+            ctx.font = 'bold 24px Arial';
+            ctx.textAlign = 'center';
+            
+            let y = 50;
+            ctx.fillText('🪑 교실 좌석 배치도', canvas.width / 2, y);
+            y += 60;
+            ctx.font = '18px Arial';
+            ctx.fillText(`방 번호: ${CLASSROOM_ID}`, canvas.width / 2, y);
+            y += 50;
+            ctx.font = '16px Arial';
+            
+            // 좌석 정보 표시
+            const cols = window.configData.cols || 6;
+            const rows = window.configData.rows || 4;
+            const totalSeats = cols * rows;
+            
+            let soldCount = 0;
+            let emptyCount = 0;
+            
+            for (let i = 1; i <= totalSeats; i++) {
+                const seatName = `${i}번 좌석`;
+                const seatInfo = window.seatsData[seatName] || { status: 'empty' };
+                
+                if (seatInfo.status === 'sold') {
+                    soldCount++;
                 }
-            });
-            
-            try {
-                const computed = window.getComputedStyle(clonedTarget);
-                clonedTarget.style.backgroundColor = computed.backgroundColor;
-                clonedTarget.style.color = computed.color;
-            } catch(e) {
-                // 오류 무시
+                if (seatInfo.status === 'empty') {
+                    emptyCount++;
+                }
             }
             
-            // 3단계: 이제 클래스 제거 (inline 스타일은 유지)
-            allElements.forEach(el => {
-                el.className = '';
-            });
-            clonedTarget.className = '';
+            ctx.fillText(`낙찰: ${soldCount}개 | 대기: ${emptyCount}개`, canvas.width / 2, y);
+            y += 50;
             
-            html2canvas(clonedTarget, { 
-                backgroundColor: '#f9fafb', 
-                scale: 2,
-                useCORS: true,
-                allowTaint: true
-            }).then(canvas => {
+            ctx.font = '14px monospace';
+            ctx.textAlign = 'left';
+            let lineY = y;
+            let col = 0;
+            
+            for (let i = 1; i <= totalSeats; i++) {
+                const seatName = `${i}번 좌석`;
+                const seatInfo = window.seatsData[seatName] || { status: 'empty' };
+                
+                let seatText = '';
+                if (seatInfo.status === 'sold') {
+                    seatText = `✓ ${seatName}: ${seatInfo.winner} (${seatInfo.finalPrice}${window.configData.currency})`;
+                    ctx.fillStyle = '#059669';
+                } else {
+                    seatText = `○ ${seatName}: 대기중`;
+                    ctx.fillStyle = '#6b7280';
+                }
+                
+                ctx.fillText(seatText, 50 + (col * 400), lineY);
+                
+                col++;
+                if (col >= 2) {
+                    col = 0;
+                    lineY += 30;
+                }
+            }
+            
+            // 다운로드
+            canvas.toBlob(blob => {
                 const link = document.createElement('a');
                 const dateStr = new Date().toISOString().slice(0, 10);
+                link.href = URL.createObjectURL(blob);
                 link.download = `좌석배치도_${CLASSROOM_ID}_${dateStr}.png`;
-                link.href = canvas.toDataURL('image/png');
-                link.style.display = 'none';
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
-                document.body.removeChild(clonedTarget);
-            }).catch(err => {
-                alert("이미지 저장 중 오류가 발생했습니다: " + err.message);
-                if (document.body.contains(clonedTarget)) {
-                    document.body.removeChild(clonedTarget);
-                }
+                URL.revokeObjectURL(link.href);
+                alert('✅ 이미지 저장 완료!');
             });
         }
 
@@ -1061,7 +1096,7 @@
             if (window.isAuctionExpired) { alert("⏰ 경매 시간 종료!"); return; }
 
             let isAlreadyWon = false;
-            if (window.seatsData) {
+            if (window.configData.limitOneSeat !== false && window.seatsData) {
                 for (const seatKey in window.seatsData) {
                     if (window.seatsData[seatKey].status === 'sold' && window.seatsData[seatKey].winner === name) {
                         isAlreadyWon = true; break;
